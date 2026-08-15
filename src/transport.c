@@ -430,7 +430,7 @@ int sprd_transport_ensure_nodes(void)
         while ((be = readdir(bd))) {
             if (be->d_name[0] == '.')
                 continue;
-            char bdir[128];
+            char bdir[512];
             snprintf(bdir, sizeof(bdir), "/dev/bus/usb/%s", be->d_name);
             DIR *dd = opendir(bdir);
             if (!dd)
@@ -439,7 +439,7 @@ int sprd_transport_ensure_nodes(void)
             while ((de = readdir(dd))) {
                 if (de->d_name[0] == '.')
                     continue;
-                char node[256];
+                char node[600];
                 snprintf(node, sizeof(node), "%s/%s", bdir, de->d_name);
                 chmod(node, 0666);
             }
