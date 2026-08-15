@@ -197,7 +197,14 @@ static void sigint_handler(int sig)
 
 int main(int argc, char **argv)
 {
-    signal(SIGINT, sigint_handler);
+    /* 不带 SA_RESTART：让 Ctrl+C 中断 fgets/libusb 等阻塞调用，
+     * 否则 glibc signal() 的 BSD 语义会重启系统调用导致必须回车才退出 */
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = sigint_handler;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = 0;
+    sigaction(SIGINT, &sa, NULL);
     int wait_time = 30;          /* 秒 */
     int timeout = 5000;
     bool is_reconnected = false;
