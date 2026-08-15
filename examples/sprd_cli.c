@@ -268,50 +268,63 @@ int main(int argc, char **argv)
 
     printf("等待设备连接 (dl_diag)...\n");
     sprd_transport_t *transport = NULL;
+    sprd_client_t *client = NULL;
     int waited_ms = 0;
-    while (!transport && waited_ms < wait_time * 1000 && !g_exit) {
+    int rc = SPRD_ERR_NO_DEVICE;
+    bool connected = false;
+    while (!connected && waited_ms < wait_time * 1000 && !g_exit) {
+        /* 设备可能处于 BROM/Android 窗口切换（boot loop），持续重试抓 BROM 窗口 */
         transport = sprd_transport_open(&cfg);
         if (!transport) {
             usleep(500 * 1000);
             waited_ms += 500;
+            continue;
         }
+        printf("已连接设备: VID=0x%04x PID=0x%04x Serial=%s\n",
+               sprd_transport_vid(transport), sprd_transport_pid(transport),
+               sprd_transport_serial(transport) ? sprd_transport_serial(transport) : "-");
+
+        client = sprd_client_new(transport);
+        sprd_client_set_timeout(client, timeout);
+        g_util = sprd_flash_new(client);
+        sprd_flash_set_log_cb(g_util, log_cb, NULL);
+        sprd_flash_set_progress_cb(g_util, progress_cb, NULL);
+        sprd_flash_set_per_block_size(g_util, 0xFE00);
+
+        if (do_kick) {
+            /* 与 C# CLI 一致：--kick/--kickto 都走 CommonMode（firstPacket[8]=0x82），
+             * kickto 仅影响 modeTo（决定是否发 autodloader 包） */
+            rc = sprd_flash_change_diag_mode(g_util, SPRD_DIAG_COMMON,
+                        kickto >= 0 ? (sprd_diag_mode_t)kickto : kick_mode,
+                        wait_time * 1000);
+            if (rc != SPRD_OK) {
+                fprintf(stderr, "踢入 diag 模式失败: %s\n", sprd_strerror(rc));
+                return 1;
+            }
+            printf("已踢入 diag 模式\n");
+        }
+
+        rc = sprd_flash_connect(g_util, is_reconnected, &g_sprd_mode, &g_stage);
+        if (rc == SPRD_OK) {
+            connected = true;
+            break;
+        }
+        fprintf(stderr, "握手失败（%s），设备可能在窗口切换中，继续重试...\n", sprd_strerror(rc));
+        sprd_flash_free(g_util);
+        g_util = NULL;
+        sprd_client_free(client);
+        client = NULL;
+        sprd_transport_close(transport);
+        transport = NULL;
+        usleep(500 * 1000);
+        waited_ms += 500;
     }
-    if (!transport) {
+    if (!connected) {
         if (g_exit)
             fprintf(stderr, "已取消\n");
         else
-            fprintf(stderr, "等待设备连接超时（%d 秒），未找到设备（%s）\n",
-                    wait_time, sprd_transport_last_error(NULL));
+            fprintf(stderr, "等待设备连接超时（%d 秒）\n", wait_time);
         free(cmds);
-        return 1;
-    }
-    printf("已连接设备: VID=0x%04x PID=0x%04x Serial=%s\n",
-           sprd_transport_vid(transport), sprd_transport_pid(transport),
-           sprd_transport_serial(transport) ? sprd_transport_serial(transport) : "-");
-
-    sprd_client_t *client = sprd_client_new(transport);
-    sprd_client_set_timeout(client, timeout);
-    g_util = sprd_flash_new(client);
-    sprd_flash_set_log_cb(g_util, log_cb, NULL);
-    sprd_flash_set_progress_cb(g_util, progress_cb, NULL);
-    sprd_flash_set_per_block_size(g_util, 0xFE00);
-
-    if (do_kick) {
-        /* 与 C# CLI 一致：--kick/--kickto 都走 CommonMode（firstPacket[8]=0x82），
-         * kickto 仅影响 modeTo（决定是否发 autodloader 包） */
-        int rc = sprd_flash_change_diag_mode(g_util, SPRD_DIAG_COMMON,
-                    kickto >= 0 ? (sprd_diag_mode_t)kickto : kick_mode,
-                    wait_time * 1000);
-        if (rc != SPRD_OK) {
-            fprintf(stderr, "踢入 diag 模式失败: %s\n", sprd_strerror(rc));
-            return 1;
-        }
-        printf("已踢入 diag 模式\n");
-    }
-
-    int rc = sprd_flash_connect(g_util, is_reconnected, &g_sprd_mode, &g_stage);
-    if (rc != SPRD_OK) {
-        fprintf(stderr, "连接设备失败: %s\n", sprd_strerror(rc));
         return 1;
     }
     printf("SPRD版本: %s\n", stage_name(g_sprd_mode));

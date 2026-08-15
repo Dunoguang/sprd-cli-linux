@@ -154,14 +154,15 @@ static int try_open_device(libusb_device *dev,
     return 1;
 }
 
-/* CDC ACM 初始化（失败不致命，忽略） */
+/* U2S 激活：SET_CONTROL_LINE_STATE wValue=0x601
+ * （spd_dump 同款 —— SPRD BROM 依赖此请求的私有位激活 bulk 通信，
+ *   标准 0x03 DTR/RTS 会被忽略导致端点 STALL） */
 static void cdc_acm_init(sprd_transport_t *t)
 {
-    uint8_t line_coding[7] = { 0x00, 0xC2, 0x01, 0x00, 0x00, 0x00, 0x08 }; /* 115200 8N1 */
-    libusb_control_transfer(t->dev, 0x21, 0x20 /* SET_LINE_CODING */, 0,
-                            t->iface_num, line_coding, sizeof(line_coding), 1000);
-    libusb_control_transfer(t->dev, 0x21, 0x22 /* SET_CONTROL_LINE_STATE */, 0x03,
-                            t->iface_num, NULL, 0, 1000);
+    int rc = libusb_control_transfer(t->dev, 0x21, 0x22 /* SET_CONTROL_LINE_STATE */,
+                                     0x601, t->iface_num, NULL, 0, 1000);
+    if (rc < 0)
+        set_error(t, "U2S 激活请求失败: %s", libusb_error_name(rc));
 }
 
 static int find_and_open(sprd_transport_t *t, const sprd_transport_config_t *cfg)
