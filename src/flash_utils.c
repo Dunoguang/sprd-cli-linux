@@ -149,7 +149,7 @@ static void make_read_partition_request(uint32_t now_read_size, uint64_t now_rea
 
 bool sprd_flash_send_and_check(sprd_flash_t *f, uint16_t send_type, uint16_t expected_type)
 {
-    sprd_packet_t res;
+    sprd_packet_t res = {0};
     int rc = sprd_client_send_and_receive(f->client, send_type, NULL, 0, &res);
     if (rc != SPRD_OK)
         return false;
@@ -169,7 +169,7 @@ bool sprd_flash_send_and_check(sprd_flash_t *f, uint16_t send_type, uint16_t exp
 
 int sprd_flash_power_on(sprd_flash_t *f)
 {
-    sprd_packet_t p;
+    sprd_packet_t p = {0};
     int rc = sprd_client_send_and_receive(f->client, SPRD_CMD_NORMAL_RESET, NULL, 0, &p);
     sprd_packet_free(&p);
     return rc;
@@ -177,7 +177,7 @@ int sprd_flash_power_on(sprd_flash_t *f)
 
 int sprd_flash_shutdown(sprd_flash_t *f)
 {
-    sprd_packet_t p;
+    sprd_packet_t p = {0};
     int rc = sprd_client_send_and_receive(f->client, SPRD_CMD_POWER_OFF, NULL, 0, &p);
     sprd_packet_free(&p);
     return rc;
@@ -185,7 +185,7 @@ int sprd_flash_shutdown(sprd_flash_t *f)
 
 int sprd_flash_set_bootloader_lock(sprd_flash_t *f, bool lock)
 {
-    sprd_packet_t p;
+    sprd_packet_t p = {0};
     int rc = sprd_client_send_and_receive(f->client,
                 lock ? SPRD_CMD_LOCK_BOOTLOADER : SPRD_CMD_UNLOCK_BOOTLOADER, NULL, 0, &p);
     if (rc != SPRD_OK) {
@@ -261,7 +261,7 @@ int sprd_flash_connect(sprd_flash_t *f, bool is_reconnected,
     if (!is_reconnected)
         sprd_client_set_timeout(f->client, 500);
 
-    sprd_packet_t packet;
+    sprd_packet_t packet = {0};
     int rc = sprd_client_send_and_receive(f->client,
                 is_reconnected ? SPRD_CMD_CONNECT : SPRD_CMD_CHECK_BAUD, NULL, 0, &packet);
     if (rc == SPRD_ERR_TIMEOUT) {
@@ -291,7 +291,7 @@ int sprd_flash_connect(sprd_flash_t *f, bool is_reconnected,
         flash_log(f, "已与fdl2握手");
         sprd_client_set_transcode(f->client, false);
         {
-            sprd_packet_t p2;
+            sprd_packet_t p2 = {0};
             int r2 = sprd_client_send_and_receive(f->client, SPRD_CMD_DISABLE_TRANSCODE, NULL, 0, &p2);
             sprd_packet_free(&p2);
             if (r2 != SPRD_OK) { ret = r2; break; }
@@ -314,7 +314,7 @@ int sprd_flash_connect(sprd_flash_t *f, bool is_reconnected,
         break;
     case SPRD_REP_VER: {
         if (!is_reconnected) {
-            sprd_packet_t p2;
+            sprd_packet_t p2 = {0};
             int r2 = sprd_client_send_and_receive(f->client, SPRD_CMD_CONNECT, NULL, 0, &p2);
             sprd_packet_free(&p2);
             if (r2 != SPRD_OK) { ret = r2; break; }
@@ -376,7 +376,7 @@ int sprd_flash_send_file(sprd_flash_t *f, const char *path, uint32_t start_addr,
     header[6] = (uint8_t)((tsize >> 8) & 0xFF);
     header[7] = (uint8_t)(tsize & 0xFF);
 
-    sprd_packet_t resp;
+    sprd_packet_t resp = {0};
     int rc = sprd_client_send_and_receive(f->client, SPRD_CMD_START_DATA, header, 8, &resp);
     if (rc != SPRD_OK) { fclose(fp); return rc; }
     if (resp.type != SPRD_REP_ACK) {
@@ -532,7 +532,7 @@ int sprd_flash_execute_and_connect(sprd_flash_t *f, sprd_stage_t stage,
         flash_log(f, "已尝试保持充电状态");
         return SPRD_OK;
     case SPRD_STAGE_FDL1: {
-        sprd_packet_t p;
+        sprd_packet_t p = {0};
         int rc = sprd_client_send_and_receive(f->client, SPRD_CMD_EXEC_DATA, NULL, 0, &p);
         if (rc != SPRD_OK)
             return rc;
@@ -560,7 +560,7 @@ bool sprd_flash_check_partition_exist(sprd_flash_t *f, const char *part_name)
     size_t req_len;
     make_select_partition_request(part_name, 0x8, req, &req_len);
 
-    sprd_packet_t p;
+    sprd_packet_t p = {0};
     int rc = sprd_client_send_and_receive(f->client, SPRD_CMD_READ_START, req, req_len, &p);
     if (rc != SPRD_OK)
         return false;
@@ -595,7 +595,7 @@ uint64_t sprd_flash_get_partition_size(sprd_flash_t *f, const char *part_name)
         uint8_t req[80];
         size_t req_len;
         make_select_partition_request(name, 8, req, &req_len);
-        sprd_packet_t p;
+        sprd_packet_t p = {0};
         int rc = sprd_client_send_and_receive(f->client, SPRD_CMD_READ_START, req, req_len, &p);
         if (rc != SPRD_OK)
             return 0;
@@ -631,7 +631,7 @@ uint64_t sprd_flash_get_partition_size(sprd_flash_t *f, const char *part_name)
     uint8_t req[80];
     size_t req_len;
     make_select_partition_request(name, 0xFFFFFFFFULL, req, &req_len);
-    sprd_packet_t p;
+    sprd_packet_t p = {0};
     int rc = sprd_client_send_and_receive(f->client, SPRD_CMD_READ_START, req, req_len, &p);
     if (rc != SPRD_OK)
         return 0;
@@ -727,7 +727,7 @@ int sprd_flash_erase_partition(sprd_flash_t *f, const char *part_name, int timeo
     uint8_t req[80];
     size_t req_len;
     make_select_partition_request(part_name, 0, req, &req_len);
-    sprd_packet_t p;
+    sprd_packet_t p = {0};
     int rc = sprd_client_send_and_receive(f->client, SPRD_CMD_ERASE_FLASH, req, req_len, &p);
     if (rc == SPRD_OK && p.type == SPRD_REP_ACK)
         flash_log(f, "已擦除%s分区", part_name);
@@ -792,7 +792,7 @@ static int write_partition_nv(sprd_flash_t *f, const char *part_name,
     start_data[78] = (uint8_t)((checksum >> 16) & 0xFF);
     start_data[79] = (uint8_t)((checksum >> 24) & 0xFF);
 
-    sprd_packet_t p;
+    sprd_packet_t p = {0};
     int rc = sprd_client_send_and_receive(f->client, SPRD_CMD_START_DATA, start_data, 80, &p);
     if (rc != SPRD_OK) { free(data_bytes); return rc; }
     if (p.type != SPRD_REP_ACK) {
@@ -848,7 +848,7 @@ int sprd_flash_write_partition(sprd_flash_t *f, const char *part_name,
     uint8_t req[80];
     size_t req_len;
     make_select_partition_request(part_name, len, req, &req_len);
-    sprd_packet_t p;
+    sprd_packet_t p = {0};
     int rc = sprd_client_send_and_receive(f->client, SPRD_CMD_START_DATA, req, req_len, &p);
     if (rc != SPRD_OK)
         return rc;
@@ -985,7 +985,7 @@ int sprd_flash_read_partition(sprd_flash_t *f, const char *part_name,
     size_t req_len;
     make_select_partition_request(name, (uint32_t)size, req, &req_len); /* 原库同步版截断为 32 位 */
 
-    sprd_packet_t p;
+    sprd_packet_t p = {0};
     int rc = sprd_client_send_and_receive(f->client, SPRD_CMD_READ_START, req, req_len, &p);
     if (rc != SPRD_OK)
         goto out;
@@ -1134,7 +1134,7 @@ int sprd_flash_get_partitions(sprd_flash_t *f,
     case SPRD_GET_PART_SEND_READ_PACKET:
     send_read_packet: {
         flash_log(f, "尝试使用方法二获取分区表");
-        sprd_packet_t p;
+        sprd_packet_t p = {0};
         rc = sprd_client_send_and_receive(f->client, SPRD_CMD_READ_PARTITION, NULL, 0, &p);
         if (rc == SPRD_OK && p.type == SPRD_REP_READ_PARTITION) {
             int indices = 10;
@@ -1258,7 +1258,7 @@ int sprd_flash_repartition(sprd_flash_t *f, sprd_partition_t *parts, int count)
         pos += 76;
     }
 
-    sprd_packet_t p;
+    sprd_packet_t p = {0};
     int rc = sprd_client_send_and_receive(f->client, SPRD_CMD_REPARTITION, data, total, &p);
     free(data);
     if (rc != SPRD_OK)
@@ -1520,7 +1520,7 @@ int sprd_flash_write_partition_pipeline(sprd_flash_t *f, const char *part_name,
     uint8_t req[80];
     size_t req_len;
     make_select_partition_request(part_name, len, req, &req_len);
-    sprd_packet_t p;
+    sprd_packet_t p = {0};
     int rc = sprd_client_send_and_receive(f->client, SPRD_CMD_START_DATA, req, req_len, &p);
     if (rc != SPRD_OK)
         return rc;
@@ -1614,7 +1614,7 @@ int sprd_flash_read_partition_pipeline(sprd_flash_t *f, const char *part_name,
     /* C# async 版：READ_START 用 size + offset（64 位） */
     make_select_partition_request(name, size + offset, req, &req_len);
 
-    sprd_packet_t p;
+    sprd_packet_t p = {0};
     int rc = sprd_client_send_and_receive(f->client, SPRD_CMD_READ_START, req, req_len, &p);
     if (rc != SPRD_OK)
         goto out;

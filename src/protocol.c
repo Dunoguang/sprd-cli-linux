@@ -315,6 +315,7 @@ int sprd_client_receive_packet_only(sprd_client_t *c, sprd_packet_t *out)
 {
     if (!c || !out)
         return SPRD_ERR_INVALID_ARG;
+    memset(out, 0, sizeof(*out));
     return client_receive_packet(c, out);
 }
 
@@ -324,6 +325,7 @@ int sprd_client_send_and_receive(sprd_client_t *c, uint16_t type,
 {
     if (!c || !out)
         return SPRD_ERR_INVALID_ARG;
+    memset(out, 0, sizeof(*out));
     if (len > SPRD_MAX_PACKET)
         return SPRD_ERR_INVALID_ARG;
 
@@ -358,6 +360,7 @@ int sprd_client_send_bytes_and_receive_packet(sprd_client_t *c,
 {
     if (!c || !out)
         return SPRD_ERR_INVALID_ARG;
+    memset(out, 0, sizeof(*out));
     if (len > SPRD_MAX_PACKET)
         return SPRD_ERR_INVALID_ARG;
     free(c->last_packet);

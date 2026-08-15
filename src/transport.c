@@ -58,10 +58,13 @@ static int has_bulk_endpoints(const struct libusb_interface_descriptor *alt,
     return 0;
 }
 
-/* 接口匹配：CDC ACM 或 描述子串匹配 */
+/* 接口匹配（num_ifaces = 设备接口总数）：
+ * 1. CDC ACM 类
+ * 2. 描述含 DIAG/U2S/SPRD（或用户指定子串）
+ * 3. 单接口设备：有 bulk 端点即接受（U2S DIAG 是 vendor specific 且无描述） */
 static int iface_matches(libusb_device_handle *dev,
                          const struct libusb_interface_descriptor *alt,
-                         const char *iface_desc,
+                         const char *iface_desc, int num_ifaces,
                          uint8_t *ep_in, uint8_t *ep_out)
 {
     char desc[128] = {0};
@@ -80,7 +83,12 @@ static int iface_matches(libusb_device_handle *dev,
 
     if (!has_bulk_endpoints(alt, ep_in, ep_out))
         return 0;
-    return is_cdc_acm || desc_match;
+    if (is_cdc_acm || desc_match)
+        return 1;
+    /* U2S DIAG：vendor specific + 无描述 + 单接口 → 直接接受 */
+    if (num_ifaces == 1)
+        return 1;
+    return 0;
 }
 
 static int try_open_device(libusb_device *dev,
@@ -124,7 +132,8 @@ static int try_open_device(libusb_device *dev,
             for (int a = 0; a < iface->num_altsetting && !found; a++) {
                 const struct libusb_interface_descriptor *alt = &iface->altsetting[a];
                 uint8_t ep_in, ep_out;
-                if (iface_matches(handle, alt, cfg->iface_desc, &ep_in, &ep_out)) {
+                if (iface_matches(handle, alt, cfg->iface_desc,
+                                  cfgdesc->bNumInterfaces, &ep_in, &ep_out)) {
                     if (libusb_claim_interface(handle, alt->bInterfaceNumber) == LIBUSB_SUCCESS) {
                         *out_handle = handle;
                         *out_iface = alt->bInterfaceNumber;
