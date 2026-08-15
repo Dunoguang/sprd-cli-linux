@@ -436,6 +436,14 @@ int sprd_flash_send_file(sprd_flash_t *f, const char *path, uint32_t start_addr,
 }
 
 /* ================= ExecuteDataAndConnect / GetDaInfo ================= */
+/* EXEC_DATA 执行后设备重启 USB（BROM→FDL1→FDL2 切换），旧句柄失效。
+ * 等待设备消失并重新打开；即使错过消失窗口，reopen 也会重新枚举新设备。 */
+static int flash_reconnect(sprd_flash_t *f, int gone_timeout_ms, int open_timeout_ms)
+{
+    sprd_transport_t *t = sprd_client_get_transport(f->client);
+    sprd_transport_wait_gone(t, gone_timeout_ms); /* 忽略：设备可能已消失/错过 */
+    return sprd_transport_reopen(t, open_timeout_ms);
+}
 int sprd_flash_get_da_info(const uint8_t *data, size_t len, sprd_da_info_t *out)
 {
     if (!out)
@@ -521,6 +529,13 @@ int sprd_flash_execute_and_connect(sprd_flash_t *f, sprd_stage_t stage,
                 return SPRD_ERR_UNEXPECTED_RESPONSE;
         }
         flash_log(f, "已执行fdl1");
+        /* 设备重启进入 FDL1（USB 重枚举），等待并重开 */
+        flash_log(f, "等待设备重新连接");
+        {
+            int r = flash_reconnect(f, 5000, 15000);
+            if (r != SPRD_OK)
+                return r;
+        }
         sprd_client_set_use_crc(f->client, false);
         if (!sprd_flash_send_and_check(f, SPRD_CMD_CHECK_BAUD, SPRD_REP_ACK))
             return SPRD_ERR_UNEXPECTED_RESPONSE;
@@ -539,7 +554,12 @@ int sprd_flash_execute_and_connect(sprd_flash_t *f, sprd_stage_t stage,
         if (da_out)
             sprd_flash_get_da_info(p.data, p.len, da_out);
         sprd_packet_free(&p);
-        flash_log(f, "已执行fdl2并握手");
+        flash_log(f, "已执行fdl2");
+        /* 设备重启进入 FDL2（USB 重枚举），等待并重开 */
+        flash_log(f, "等待设备重新连接");
+        rc = flash_reconnect(f, 5000, 15000);
+        if (rc != SPRD_OK)
+            return rc;
         if (!sprd_flash_send_and_check(f, SPRD_CMD_DISABLE_TRANSCODE, SPRD_REP_ACK))
             return SPRD_ERR_UNEXPECTED_RESPONSE;
         flash_log(f, "已尝试取消0x7d转码");
