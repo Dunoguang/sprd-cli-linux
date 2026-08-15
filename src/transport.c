@@ -439,7 +439,7 @@ int sprd_transport_ensure_nodes(void)
             while ((de = readdir(dd))) {
                 if (de->d_name[0] == '.')
                     continue;
-                char node[600];
+                char node[1024];
                 snprintf(node, sizeof(node), "%s/%s", bdir, de->d_name);
                 chmod(node, 0666);
             }
