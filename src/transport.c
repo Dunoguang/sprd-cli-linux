@@ -7,6 +7,9 @@
 #include <strings.h>
 #include <unistd.h>
 #include <stdarg.h>
+#include <dirent.h>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
 
 #define SPRD_DEFAULT_VID 0x1782 /* Spreadtrum / Unisoc */
 
@@ -361,3 +364,88 @@ const char *sprd_transport_last_error(const sprd_transport_t *t)
 uint16_t sprd_transport_vid(const sprd_transport_t *t) { return t->vid; }
 uint16_t sprd_transport_pid(const sprd_transport_t *t) { return t->pid; }
 const char *sprd_transport_serial(const sprd_transport_t *t) { return t->serial; }
+
+/* ================= USB 节点保障（Android chroot 环境） =================
+ * Android 手机 chroot 下 /dev/bus/usb 节点常缺失（无 udev 自动创建），
+ * libusb 无法打开设备。此函数遍历 sysfs，为每个 USB 设备创建/修复节点。
+ * 对应原 sfd-up 脚本的枚举建节点逻辑（mknod c 189, minor=(bus-1)*128+dev-1）。 */
+int sprd_transport_ensure_nodes(void)
+{
+    int created = 0;
+    DIR *d = opendir("/sys/bus/usb/devices");
+    if (!d)
+        return created; /* sysfs 不可用则跳过（节点可能已存在） */
+
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        if (e->d_name[0] == '.')
+            continue;
+        char base[512];
+        snprintf(base, sizeof(base), "/sys/bus/usb/devices/%s", e->d_name);
+
+        char p[600];
+        snprintf(p, sizeof(p), "%s/busnum", base);
+        FILE *bf = fopen(p, "r");
+        if (!bf)
+            continue;
+        snprintf(p, sizeof(p), "%s/devnum", base);
+        FILE *df = fopen(p, "r");
+        if (!df) {
+            fclose(bf);
+            continue;
+        }
+        int bus = 0, dev = 0;
+        if (fscanf(bf, "%d", &bus) != 1 || fscanf(df, "%d", &dev) != 1 ||
+            bus <= 0 || dev <= 0) {
+            fclose(bf);
+            fclose(df);
+            continue;
+        }
+        fclose(bf);
+        fclose(df);
+
+        char dir[128], node[256];
+        snprintf(dir, sizeof(dir), "/dev/bus/usb/%03d", bus);
+        mkdir(dir, 0755);
+        snprintf(node, sizeof(node), "%s/%03d", dir, dev);
+
+        struct stat st;
+        if (stat(node, &st) != 0) {
+            /* 节点缺失：mknod 创建 usbfs 字符设备 */
+            if (mknod(node, S_IFCHR | 0666,
+                      makedev(189, (bus - 1) * 128 + (dev - 1))) == 0) {
+                chmod(node, 0666);
+                created++;
+            }
+        } else if (!S_ISCHR(st.st_mode) || (st.st_mode & 0777) != 0666) {
+            chmod(node, 0666);
+        }
+    }
+    closedir(d);
+
+    /* 顺带把已有节点权限统一为 666（同 sfd-up 行为） */
+    DIR *bd = opendir("/dev/bus/usb");
+    if (bd) {
+        struct dirent *be;
+        while ((be = readdir(bd))) {
+            if (be->d_name[0] == '.')
+                continue;
+            char bdir[128];
+            snprintf(bdir, sizeof(bdir), "/dev/bus/usb/%s", be->d_name);
+            DIR *dd = opendir(bdir);
+            if (!dd)
+                continue;
+            struct dirent *de;
+            while ((de = readdir(dd))) {
+                if (de->d_name[0] == '.')
+                    continue;
+                char node[256];
+                snprintf(node, sizeof(node), "%s/%s", bdir, de->d_name);
+                chmod(node, 0666);
+            }
+            closedir(dd);
+        }
+        closedir(bd);
+    }
+    return created;
+}

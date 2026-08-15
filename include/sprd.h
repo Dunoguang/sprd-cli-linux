@@ -200,6 +200,8 @@ typedef struct {
 } sprd_transport_config_t;
 
 sprd_transport_t *sprd_transport_open(const sprd_transport_config_t *cfg);
+/* 确保 /dev/bus/usb 设备节点存在（Android chroot 无 udev 时必需），返回创建数 */
+int sprd_transport_ensure_nodes(void);
 void sprd_transport_close(sprd_transport_t *t);
 int sprd_transport_write(sprd_transport_t *t, const uint8_t *data, size_t len);
 int sprd_transport_read(sprd_transport_t *t, uint8_t *buf, size_t maxlen);

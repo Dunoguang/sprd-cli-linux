@@ -279,8 +279,12 @@ int main(int argc, char **argv)
     int waited_ms = 0;
     int rc = SPRD_ERR_NO_DEVICE;
     bool connected = false;
+    int node_created = sprd_transport_ensure_nodes();
+    if (node_created > 0)
+        printf("已创建 %d 个 USB 设备节点\n", node_created);
     while (!connected && waited_ms < wait_time * 1000 && !g_exit) {
         /* 设备可能处于 BROM/Android 窗口切换（boot loop），持续重试抓 BROM 窗口 */
+        sprd_transport_ensure_nodes(); /* 新枚举的设备节点可能缺失 */
         transport = sprd_transport_open(&cfg);
         if (!transport) {
             usleep(500 * 1000);
