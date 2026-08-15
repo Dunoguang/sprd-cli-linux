@@ -1,0 +1,4 @@
+*.o
+*.a
+sprd_cli
+tests/test_protocol
