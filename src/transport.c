@@ -10,6 +10,8 @@
 
 #define SPRD_DEFAULT_VID 0x1782 /* Spreadtrum / Unisoc */
 
+static char g_last_error[256] = "未知错误";
+
 struct sprd_transport {
     libusb_context *ctx;
     libusb_device_handle *dev;
@@ -217,12 +219,16 @@ static int device_present(sprd_transport_t *t)
 sprd_transport_t *sprd_transport_open(const sprd_transport_config_t *cfg)
 {
     static libusb_context *global_ctx = NULL;
-    if (!global_ctx && libusb_init(&global_ctx) != LIBUSB_SUCCESS)
+    if (!global_ctx && libusb_init(&global_ctx) != LIBUSB_SUCCESS) {
+        snprintf(g_last_error, sizeof(g_last_error), "libusb_init 失败");
         return NULL;
+    }
 
     sprd_transport_t *t = calloc(1, sizeof(*t));
-    if (!t)
+    if (!t) {
+        snprintf(g_last_error, sizeof(g_last_error), "内存不足");
         return NULL;
+    }
     t->ctx = global_ctx;
     t->timeout_ms = (cfg && cfg->timeout_ms) ? cfg->timeout_ms : 1000;
     t->vid = 0;
@@ -238,6 +244,7 @@ sprd_transport_t *sprd_transport_open(const sprd_transport_config_t *cfg)
     }
 
     if (find_and_open(t, &local) != SPRD_OK) {
+        snprintf(g_last_error, sizeof(g_last_error), "%s", t->last_error[0] ? t->last_error : "未找到设备");
         sprd_transport_close(t);
         return NULL;
     }
@@ -336,7 +343,9 @@ int sprd_transport_get_timeout(const sprd_transport_t *t)
 
 const char *sprd_transport_last_error(const sprd_transport_t *t)
 {
-    return t ? t->last_error : "no transport";
+    if (t)
+        return t->last_error;
+    return g_last_error;
 }
 
 uint16_t sprd_transport_vid(const sprd_transport_t *t) { return t->vid; }

@@ -190,7 +190,8 @@ static void sigint_handler(int sig)
     g_exit = 1;
     if (g_util)
         sprd_flash_cancel(g_util);
-    fprintf(stderr, "\n收到中断，正在取消操作...\n");
+    else
+        _exit(130); /* 连接前中断：直接退出 */
 }
 
 int main(int argc, char **argv)
@@ -251,16 +252,24 @@ int main(int argc, char **argv)
     printf("等待设备连接 (dl_diag)...\n");
     sprd_transport_t *transport = NULL;
     int waited_ms = 0;
-    while (!transport && waited_ms < wait_time * 1000) {
+    bool err_printed = false;
+    while (!transport && waited_ms < wait_time * 1000 && !g_exit) {
         transport = sprd_transport_open(&cfg);
         if (!transport) {
+            if (!err_printed) {
+                fprintf(stderr, "打开设备失败: %s\n", sprd_transport_last_error(NULL));
+                fprintf(stderr, "请确认设备已连接且以 root 运行（或配置 udev 规则）\n");
+                err_printed = true;
+            }
             usleep(500 * 1000);
             waited_ms += 500;
         }
     }
     if (!transport) {
-        fprintf(stderr, "等待设备超时（%d 秒），未找到设备\n", wait_time);
-        fprintf(stderr, "请确认设备已连接且以 root 运行（或配置 udev 规则）\n");
+        if (g_exit)
+            fprintf(stderr, "已取消\n");
+        else
+            fprintf(stderr, "等待设备超时（%d 秒），未找到设备\n", wait_time);
         free(cmds);
         return 1;
     }
