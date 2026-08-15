@@ -1,8 +1,16 @@
-# SPRDClientCoreForLinux
+# sprd-cli-linux (SPRDClientCoreForLinux)
 
 > Unisoc(Spreadtrum) 设备的 Linux C 客户端库（libusb 传输层），
-> 由 [SPRDClientCore](https://github.com/)（C# / Windows COM 口）移植而来。
 > 用于 Brom/Fdl1/Fdl2 阶段的刷机、分区读写、diag 模式切换等。
+
+## 原作者声明
+
+本项目是 [SPRDClientCore](https://github.com/YC-nw/SPRDClientCore)（C# / Windows COM 口）的 **Linux C / libusb 移植版**。
+
+- 原项目作者：**YC-nw**（[github.com/YC-nw/SPRDClientCore](https://github.com/YC-nw/SPRDClientCore)）
+- 协议逻辑、命令集、算法（校验和/HDLC/GPT 解析）均移植自原项目
+- 本移植版仅替换传输层（Windows 串口 → Linux libusb）并提供 CLI 工具
+- 许可证：GPL-3.0，与上游一致（见 LICENSE）
 
 ## 特性
 
