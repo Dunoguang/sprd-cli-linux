@@ -249,9 +249,17 @@ int main(int argc, char **argv)
     }
 
     printf("等待设备连接 (dl_diag)...\n");
-    sprd_transport_t *transport = sprd_transport_open(&cfg);
+    sprd_transport_t *transport = NULL;
+    int waited_ms = 0;
+    while (!transport && waited_ms < wait_time * 1000) {
+        transport = sprd_transport_open(&cfg);
+        if (!transport) {
+            usleep(500 * 1000);
+            waited_ms += 500;
+        }
+    }
     if (!transport) {
-        fprintf(stderr, "未找到设备\n");
+        fprintf(stderr, "等待设备超时（%d 秒），未找到设备\n", wait_time);
         fprintf(stderr, "请确认设备已连接且以 root 运行（或配置 udev 规则）\n");
         free(cmds);
         return 1;
@@ -424,6 +432,8 @@ static bool exec_command(char **args, int argc)
         }
         if (strcasecmp(args[1], "all") == 0 && g_parts) {
             for (int i = 0; i < g_part_count; i++) {
+                if (g_exit)
+                    break;
                 if (strcmp(g_parts[i].name, "userdata") == 0 ||
                     strcmp(g_parts[i].name, "cache") == 0)
                     continue;
@@ -448,8 +458,11 @@ static bool exec_command(char **args, int argc)
                     }
                     free(pdata);
                 }
-                if (rc != SPRD_OK)
+                if (rc != SPRD_OK) {
                     printf("读取 %s 失败: %s\n", g_parts[i].name, sprd_strerror(rc));
+                    if (rc == SPRD_ERR_CANCELLED)
+                        break;
+                }
             }
             return false;
         }
