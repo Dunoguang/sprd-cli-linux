@@ -151,18 +151,24 @@ bool sprd_flash_send_and_check(sprd_flash_t *f, uint16_t send_type, uint16_t exp
 {
     sprd_packet_t res = {0};
     int rc = sprd_client_send_and_receive(f->client, send_type, NULL, 0, &res);
-    if (rc != SPRD_OK)
+    if (rc != SPRD_OK) {
+        flash_log(f, "发送 0x%04X 失败: %s", send_type, sprd_strerror(rc));
         return false;
+    }
     if (res.type == SPRD_REP_VERIFY_ERROR) {
         sprd_client_set_use_crc(f->client, !sprd_client_get_use_crc(f->client));
         sprd_packet_free(&res);
         rc = sprd_client_send_and_receive(f->client, send_type, NULL, 0, &res);
         if (rc != SPRD_OK) {
+            flash_log(f, "重发 0x%04X 失败: %s", send_type, sprd_strerror(rc));
             sprd_packet_free(&res);
             return false;
         }
     }
     bool ok = (res.type == expected_type);
+    if (!ok)
+        flash_log(f, "0x%04X 响应类型异常: 0x%04X (期望 0x%04X)",
+                  send_type, res.type, expected_type);
     sprd_packet_free(&res);
     return ok;
 }
@@ -537,8 +543,10 @@ int sprd_flash_execute_and_connect(sprd_flash_t *f, sprd_stage_t stage,
                 return r;
         }
         sprd_client_set_use_crc(f->client, false);
+        flash_log(f, "FDL1 CHECK_BAUD...");
         if (!sprd_flash_send_and_check(f, SPRD_CMD_CHECK_BAUD, SPRD_REP_ACK))
             return SPRD_ERR_UNEXPECTED_RESPONSE;
+        flash_log(f, "FDL1 CONNECT...");
         if (!sprd_flash_send_and_check(f, SPRD_CMD_CONNECT, SPRD_REP_ACK))
             return SPRD_ERR_UNEXPECTED_RESPONSE;
         flash_log(f, "已与fdl1握手");
@@ -560,6 +568,7 @@ int sprd_flash_execute_and_connect(sprd_flash_t *f, sprd_stage_t stage,
         rc = flash_reconnect(f, 5000, 15000);
         if (rc != SPRD_OK)
             return rc;
+        flash_log(f, "FDL2 DISABLE_TRANSCODE...");
         if (!sprd_flash_send_and_check(f, SPRD_CMD_DISABLE_TRANSCODE, SPRD_REP_ACK))
             return SPRD_ERR_UNEXPECTED_RESPONSE;
         flash_log(f, "已尝试取消0x7d转码");
