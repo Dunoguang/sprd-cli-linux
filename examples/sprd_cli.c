@@ -345,7 +345,11 @@ int main(int argc, char **argv)
         printf("按下 Ctrl+C 以取消读写分区操作\n");
         printf("输入 help 查看指令帮助\n");
         char line[2048];
-        while (!g_exit && fgets(line, sizeof(line), stdin)) {
+        while (!g_exit) {
+            printf("[%s] ", stage_name(g_stage));
+            fflush(stdout);
+            if (!fgets(line, sizeof(line), stdin))
+                break;
             line[strcspn(line, "\r\n")] = 0;
             if (!line[0])
                 continue;
