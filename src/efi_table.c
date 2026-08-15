@@ -85,3 +85,49 @@ int sprd_efi_get_partitions(const uint8_t *data, size_t len,
     *count_out = count;
     return SPRD_OK;
 }
+
+int sprd_efi_get_partitions_from_file(const char *path,
+                                      sprd_partition_t **parts_out, int *count_out,
+                                      bool *is_emmc_out)
+{
+    if (!path || !parts_out || !count_out)
+        return SPRD_ERR_INVALID_ARG;
+    *parts_out = NULL;
+    *count_out = 0;
+    if (is_emmc_out)
+        *is_emmc_out = false;
+
+    FILE *fp = fopen(path, "rb");
+    if (!fp)
+        return SPRD_ERR_FILE;
+    fseek(fp, 0, SEEK_END);
+    long flen = ftell(fp);
+    fseek(fp, 0, SEEK_SET);
+    uint8_t *buf = malloc((size_t)flen);
+    if (!buf) {
+        fclose(fp);
+        return SPRD_ERR_OUT_OF_MEMORY;
+    }
+    size_t rd = fread(buf, 1, (size_t)flen, fp);
+    fclose(fp);
+    if (rd != (size_t)flen) {
+        free(buf);
+        return SPRD_ERR_FILE;
+    }
+    if (is_emmc_out) {
+        /* 原库: sectorIndex == 1 表示 eMMC 布局 */
+        *is_emmc_out = false;
+        for (int i = 0; i < 32; i++) {
+            size_t off = (size_t)i * 512;
+            if (off + 8 > rd)
+                break;
+            if (memcmp(buf + off, "EFI PART", 8) == 0) {
+                *is_emmc_out = (i == 1);
+                break;
+            }
+        }
+    }
+    int rc = sprd_efi_get_partitions(buf, rd, parts_out, count_out);
+    free(buf);
+    return rc;
+}

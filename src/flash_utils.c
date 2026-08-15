@@ -46,6 +46,7 @@ struct sprd_flash {
     void (*progress_cb)(int percent, void *ud);
     void (*status_cb)(const char *status, void *ud);
     void *ud;
+    volatile int cancel;
 };
 
 sprd_flash_t *sprd_flash_new(sprd_client_t *client)
@@ -281,7 +282,6 @@ int sprd_flash_connect(sprd_flash_t *f, bool is_reconnected,
     }
 
     flash_log(f, "尝试发送握手包");
-    bool use_crc = sprd_client_get_use_crc(f->client);
     int ret = SPRD_OK;
     switch (packet.type) {
     default:
@@ -305,9 +305,12 @@ int sprd_flash_connect(sprd_flash_t *f, bool is_reconnected,
         sprd_packet_free(&packet);
         rc = sprd_client_send_and_receive(f->client, SPRD_CMD_CONNECT, NULL, 0, &packet);
         if (rc != SPRD_OK) { ret = rc; break; }
-        flash_log(f, "已尝试重新与%s握手", use_crc ? "BROM" : "FDL1");
-        *sprd_mode_out = SPRD_STAGE_SPRD3;
-        *stage_out = use_crc ? SPRD_STAGE_BROM : SPRD_STAGE_FDL1;
+        {
+            bool crc_now = sprd_client_get_use_crc(f->client);
+            flash_log(f, "已尝试重新与%s握手", crc_now ? "BROM" : "FDL1");
+            *sprd_mode_out = SPRD_STAGE_SPRD3;
+            *stage_out = crc_now ? SPRD_STAGE_BROM : SPRD_STAGE_FDL1;
+        }
         break;
     case SPRD_REP_VER: {
         if (!is_reconnected) {
@@ -316,25 +319,30 @@ int sprd_flash_connect(sprd_flash_t *f, bool is_reconnected,
             sprd_packet_free(&p2);
             if (r2 != SPRD_OK) { ret = r2; break; }
         }
-        bool is_autod = false;
-        for (size_t i = 0; i < packet.len; i++) {
-            if (tolower(packet.data[i]) == 'a' && i + 4 < packet.len &&
-                strncasecmp((char *)packet.data + i, "autod", 5) == 0) {
-                is_autod = true;
-                break;
+        {
+            bool crc_now = sprd_client_get_use_crc(f->client);
+            bool is_autod = false;
+            for (size_t i = 0; i + 4 < packet.len; i++) {
+                if (tolower(packet.data[i]) == 'a' &&
+                    strncasecmp((char *)packet.data + i, "autod", 5) == 0) {
+                    is_autod = true;
+                    break;
+                }
             }
+            flash_log(f, "已尝试与%s握手", crc_now ? "BROM" : "FDL1");
+            *sprd_mode_out = is_autod ? SPRD_STAGE_SPRD4 : SPRD_STAGE_SPRD3;
+            *stage_out = crc_now ? SPRD_STAGE_BROM : SPRD_STAGE_FDL1;
         }
-        flash_log(f, "已尝试与%s握手", use_crc ? "BROM" : "FDL1");
-        *sprd_mode_out = is_autod ? SPRD_STAGE_SPRD4 : SPRD_STAGE_SPRD3;
-        *stage_out = use_crc ? SPRD_STAGE_BROM : SPRD_STAGE_FDL1;
         break;
     }
-    case SPRD_REP_ACK:
-        flash_log(f, "已尝试与%s握手", use_crc ? "BROM" : "FDL1");
+    case SPRD_REP_ACK: {
+        bool crc_now = sprd_client_get_use_crc(f->client);
+        flash_log(f, "已尝试与%s握手", crc_now ? "BROM" : "FDL1");
         *sprd_mode_out = f->is_sprd4_after_diag ? SPRD_STAGE_SPRD4 : SPRD_STAGE_SPRD3;
-        *stage_out = use_crc ? SPRD_STAGE_BROM : SPRD_STAGE_FDL1;
+        *stage_out = crc_now ? SPRD_STAGE_BROM : SPRD_STAGE_FDL1;
         f->is_sprd4_after_diag = false;
         break;
+    }
     }
     sprd_packet_free(&packet);
     if (ret != SPRD_OK)
@@ -378,14 +386,15 @@ int sprd_flash_send_file(sprd_flash_t *f, const char *path, uint32_t start_addr,
     }
     sprd_packet_free(&resp);
 
-    uint8_t *block = malloc(per_block_size ? per_block_size : 1);
+    uint16_t pbs = per_block_size ? per_block_size : 528;
+    uint8_t *block = malloc(pbs);
     if (!block) { fclose(fp); return SPRD_ERR_OUT_OF_MEMORY; }
 
     long offset = 0;
     while (offset < total_size) {
         size_t n = (size_t)(total_size - offset);
-        if (n > per_block_size)
-            n = per_block_size;
+        if (n > pbs)
+            n = pbs;
         if (fread(block, 1, n, fp) != n) {
             free(block);
             fclose(fp);
@@ -1337,8 +1346,15 @@ int sprd_partitions_load_xml(const char *path, sprd_partition_t **parts_out, int
                 if (slen >= sizeof(sval)) slen = sizeof(sval) - 1;
                 memcpy(sval, sz, slen);
                 sval[slen] = 0;
-                parts[count].size = sprd_string_to_size(sval);
-                parts[count].indices_to_mb = 0;
+                uint64_t sz = sprd_string_to_size(sval);
+                if (strcmp(parts[count].name, "userdata") == 0) {
+                    /* userdata 特例：0xFFFFFFFF 原样保留 */
+                    parts[count].size = sz;
+                } else {
+                    /* XML 中 size 为 MB 数 → 换算为字节 */
+                    parts[count].size = sz << 20;
+                }
+                parts[count].indices_to_mb = 20;
                 count++;
             }
         }
@@ -1476,4 +1492,272 @@ int sprd_flash_change_diag_mode(sprd_flash_t *f,
             return rc;
     }
     return SPRD_OK;
+}
+
+/* ================= 流水线极速读写（对应 C# WritePartitionAsync / ReadPartitionCustomizeAsync） ================= */
+#define SPRD_PIPELINE_WINDOW 20
+
+void sprd_flash_cancel(sprd_flash_t *f)
+{
+    if (f)
+        f->cancel = 1;
+}
+
+int sprd_flash_write_partition_pipeline(sprd_flash_t *f, const char *part_name,
+                                        const uint8_t *data, size_t len)
+{
+    f->cancel = 0;
+    if (strstr(part_name, "runtimenv")) {
+        flash_log(f, "检测到runtimenv分区，执行擦除");
+        return sprd_flash_erase_partition(f, part_name, 40000);
+    }
+    if (strstr(part_name, "calinv"))
+        return SPRD_OK;
+    if (strstr(part_name, "fixnv1"))
+        return sprd_flash_write_partition(f, part_name, data, len);
+
+    flash_log(f, "开始写入%s分区（流水线极速写入中）", part_name);
+    uint8_t req[80];
+    size_t req_len;
+    make_select_partition_request(part_name, len, req, &req_len);
+    sprd_packet_t p;
+    int rc = sprd_client_send_and_receive(f->client, SPRD_CMD_START_DATA, req, req_len, &p);
+    if (rc != SPRD_OK)
+        return rc;
+    if (p.type != SPRD_REP_ACK) {
+        sprd_packet_free(&p);
+        return SPRD_ERR_UNEXPECTED_RESPONSE;
+    }
+    sprd_packet_free(&p);
+
+    uint16_t blocksize = f->per_block_size;
+    uint64_t data_len = len;
+    int nblocks = (int)((data_len + blocksize - 1) / blocksize);
+
+    int sent = 0;
+    for (; sent < nblocks && sent < SPRD_PIPELINE_WINDOW; sent++) {
+        size_t off = (size_t)sent * blocksize;
+        size_t sz = len - off > blocksize ? blocksize : len - off;
+        rc = sprd_client_send_packet_only(f->client, SPRD_CMD_MIDST_DATA,
+                                          data + off, sz);
+        if (rc != SPRD_OK)
+            return rc;
+    }
+
+    int received = 0;
+    while (received < nblocks) {
+        if (f->cancel)
+            return SPRD_ERR_CANCELLED;
+        rc = sprd_client_receive_packet_only(f->client, &p);
+        if (rc != SPRD_OK)
+            return rc;
+        if (p.type != SPRD_REP_ACK) {
+            sprd_packet_free(&p);
+            return SPRD_ERR_UNEXPECTED_RESPONSE;
+        }
+        sprd_packet_free(&p);
+        received++;
+        if (sent < nblocks) {
+            size_t off = (size_t)sent * blocksize;
+            size_t sz = len - off > blocksize ? blocksize : len - off;
+            rc = sprd_client_send_packet_only(f->client, SPRD_CMD_MIDST_DATA,
+                                              data + off, sz);
+            if (rc != SPRD_OK)
+                return rc;
+            sent++;
+        }
+        f->now_bytes += blocksize;
+        if (f->progress_cb)
+            f->progress_cb(received == nblocks ? (int)f->percentage
+                           : (int)((double)received * blocksize / data_len * f->percentage),
+                           f->ud);
+    }
+
+    rc = sprd_client_send_and_receive(f->client, SPRD_CMD_END_DATA, NULL, 0, &p);
+    if (rc != SPRD_OK)
+        return rc;
+    if (p.type != SPRD_REP_ACK) {
+        sprd_packet_free(&p);
+        return SPRD_ERR_UNEXPECTED_RESPONSE;
+    }
+    sprd_packet_free(&p);
+    flash_log(f, "%s分区写入完毕", part_name);
+    return SPRD_OK;
+}
+
+int sprd_flash_read_partition_pipeline(sprd_flash_t *f, const char *part_name,
+                                       uint64_t size, uint64_t offset,
+                                       uint8_t **out, size_t *out_len)
+{
+    if (!out || !out_len)
+        return SPRD_ERR_INVALID_ARG;
+    *out = NULL;
+    *out_len = 0;
+    f->cancel = 0;
+
+    if (!sprd_flash_check_partition_exist(f, part_name))
+        return SPRD_ERR_PARTITION_NOT_FOUND;
+
+    char name[SPRD_PART_NAME_MAX + 1];
+    snprintf(name, sizeof(name), "%s", part_name);
+    uint16_t origin_block = f->per_block_size;
+    if (strcmp(name, "splloader") == 0 || strcmp(name, "ubipac") == 0 ||
+        strcmp(name, "uboot") == 0 || strcmp(name, "sml") == 0 ||
+        strcmp(name, "trustos") == 0)
+        f->per_block_size = 0x1000;
+    for (char *c = name; *c; c++)
+        if (*c == '1') *c = '2'; /* fixnv1 → fixnv2（全部） */
+
+    bool use64 = (size >> 32) != 0;
+    uint8_t req[80];
+    size_t req_len;
+    /* C# async 版：READ_START 用 size + offset（64 位） */
+    make_select_partition_request(name, size + offset, req, &req_len);
+
+    sprd_packet_t p;
+    int rc = sprd_client_send_and_receive(f->client, SPRD_CMD_READ_START, req, req_len, &p);
+    if (rc != SPRD_OK)
+        goto out;
+    if (p.type != SPRD_REP_ACK) {
+        sprd_packet_free(&p);
+        rc = SPRD_ERR_UNEXPECTED_RESPONSE;
+        goto out;
+    }
+    sprd_packet_free(&p);
+    flash_log(f, "开始读取%s分区（流水线极速读取中）", part_name);
+
+    uint8_t *buf = malloc(size ? (size_t)size : 1);
+    if (!buf) {
+        rc = SPRD_ERR_OUT_OF_MEMORY;
+        goto out;
+    }
+    size_t written = 0;
+
+    uint64_t total = size + offset;
+    uint16_t blocksize = f->per_block_size;
+    int nblocks = (int)((total - offset + blocksize - 1) / blocksize);
+
+    int sent = 0;
+    for (; sent < nblocks && sent < SPRD_PIPELINE_WINDOW; sent++) {
+        uint64_t i = offset + (uint64_t)sent * blocksize;
+        uint32_t now_size = (uint32_t)((total - i) > blocksize ? blocksize : total - i);
+        uint8_t rreq[12];
+        size_t rreq_len;
+        make_read_partition_request(now_size, i, use64, rreq, &rreq_len);
+        rc = sprd_client_send_packet_only(f->client, SPRD_CMD_READ_MIDST, rreq, rreq_len);
+        if (rc != SPRD_OK) {
+            free(buf);
+            goto out;
+        }
+    }
+
+    int received = 0;
+    while (received < nblocks && written < (size_t)size) {
+        if (f->cancel) {
+            free(buf);
+            rc = SPRD_ERR_CANCELLED;
+            goto out;
+        }
+        rc = sprd_client_receive_packet_only(f->client, &p);
+        if (rc != SPRD_OK) {
+            free(buf);
+            goto out;
+        }
+        if (p.type != SPRD_REP_READ_FLASH) {
+            sprd_packet_free(&p);
+            free(buf);
+            rc = SPRD_ERR_UNEXPECTED_RESPONSE;
+            goto out;
+        }
+        size_t to_copy = p.len;
+        if (to_copy > (size_t)(size - written))
+            to_copy = (size_t)(size - written);
+        memcpy(buf + written, p.data, to_copy);
+        written += to_copy;
+        sprd_packet_free(&p);
+        received++;
+
+        if (sent < nblocks) {
+            uint64_t i = offset + (uint64_t)sent * blocksize;
+            uint32_t now_size = (uint32_t)((total - i) > blocksize ? blocksize : total - i);
+            uint8_t rreq[12];
+            size_t rreq_len;
+            make_read_partition_request(now_size, i, use64, rreq, &rreq_len);
+            rc = sprd_client_send_packet_only(f->client, SPRD_CMD_READ_MIDST, rreq, rreq_len);
+            if (rc != SPRD_OK) {
+                free(buf);
+                goto out;
+            }
+            sent++;
+        }
+        f->now_bytes += to_copy;
+        if (f->progress_cb)
+            f->progress_cb((int)((double)written / size * f->percentage), f->ud);
+    }
+
+    rc = sprd_client_send_and_receive(f->client, SPRD_CMD_READ_END, NULL, 0, &p);
+    if (rc != SPRD_OK) {
+        free(buf);
+        goto out;
+    }
+    if (p.type != SPRD_REP_ACK) {
+        sprd_packet_free(&p);
+        free(buf);
+        rc = SPRD_ERR_UNEXPECTED_RESPONSE;
+        goto out;
+    }
+    sprd_packet_free(&p);
+    *out = buf;
+    *out_len = written;
+    rc = SPRD_OK;
+    flash_log(f, "读取%s分区结束,大小：%llu,偏移量:%llu", part_name,
+              (unsigned long long)size, (unsigned long long)offset);
+
+out:
+    f->per_block_size = origin_block;
+    return rc;
+}
+
+/* 免校验流水线写（skip_verify 改名机制） */
+int sprd_flash_write_partition_without_verify_pipeline(sprd_flash_t *f, const char *part_name,
+                                                       sprd_partition_t *parts, int count,
+                                                       const uint8_t *data, size_t len)
+{
+    if (strcmp(part_name, "splloader") == 0 || strcmp(part_name, "ubipac") == 0 ||
+        strcmp(part_name, "sml") == 0)
+        return SPRD_OK;
+
+    sprd_partition_t *temp = malloc(sizeof(sprd_partition_t) * (size_t)count);
+    if (!temp)
+        return SPRD_ERR_OUT_OF_MEMORY;
+    memcpy(temp, parts, sizeof(sprd_partition_t) * (size_t)count);
+    int idx = -1;
+    for (int i = 0; i < count; i++) {
+        if (strcmp(temp[i].name, part_name) == 0) {
+            idx = i;
+            break;
+        }
+    }
+    if (idx < 0) {
+        free(temp);
+        return SPRD_ERR_PARTITION_NOT_FOUND;
+    }
+    snprintf(temp[idx].name, sizeof(temp[idx].name), "skip_verify");
+
+    int rc = sprd_flash_repartition(f, temp, count);
+    if (rc != SPRD_OK) {
+        free(temp);
+        return rc;
+    }
+    /* C# async 版：改名后检查 skip_verify 存在再写 */
+    bool ok = sprd_flash_check_partition_exist(f, "skip_verify");
+    if (ok)
+        rc = sprd_flash_write_partition_pipeline(f, "skip_verify", data, len);
+    int rc2 = sprd_flash_repartition(f, parts, count); /* 恢复（尽力） */
+    free(temp);
+    if (!ok)
+        return SPRD_ERR_PARTITION_NOT_FOUND;
+    if (rc != SPRD_OK)
+        return rc;
+    return rc2;
 }

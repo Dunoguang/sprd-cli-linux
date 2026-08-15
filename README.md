@@ -125,11 +125,21 @@ SUBSYSTEM=="usb", ATTR{idVendor}=="1782", MODE="0666"
 4. **CLI 增强**：进入 FDL2 后自动获取分区表（原版 `PartitionList` 为 null，pl/verity/force 不可用）
 5. **帧接收**：流式状态机（原版依赖"一次读入整帧"，跨块/粘连帧更稳健）
 
+## 与 C# 原版的行为对齐细节
+
+- `--kick`/`--kickto` 均走 CommonMode（firstPacket[8]=0x82），kickto 仅决定是否追加
+  autodloader 包（与原版 CLI 一致；CustomOneTimeMode 仅库 API 可用）
+- 流水线读写窗口 = 20（对齐原版 Channel 容量）
+- 读流水线 `READ_START` 用 `size + offset`（64 位，对齐 async 版）；同步版保持 32 位截断
+- 分区表 XML 加载时 size(MB) 换算为字节（原版此处为缺陷：加载后 Size 语义为 MB，
+  会导致 rp 后 read all 读取大小错误）
+
 ## 已知限制
 
 - 转码模式（BROM 握手阶段）的数据/校验和不得含 `0x7E`/`0x7D`（原库同款行为，握手小包不受影响）；
   FDL2 阶段已 `DISABLE_TRANSCODE`，大数据传输走非转码路径
-- 未实现原库的多线程极速读写（`WritePartitionAsync` 流水线），当前为逐包确认（约数十 MB/s）
+- 流水线极速读写（对应 C# `WritePartitionAsync`/`ReadPartitionCustomizeAsync`）：窗口 20 预发，
+  读写分区走流水线路径（`sprd_flash_read_partition_pipeline` / `sprd_flash_write_partition_pipeline`）
 - `sprd_flash_get_partition_size` 的 NAND 探测为阻塞式二分，耗时较长
 
 ## License

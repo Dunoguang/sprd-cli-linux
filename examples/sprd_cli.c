@@ -9,6 +9,7 @@
 #include <time.h>
 #include <ctype.h>
 #include <sys/stat.h>
+#include <signal.h>
 
 static sprd_flash_t *g_util;
 static sprd_stage_t g_stage, g_sprd_mode;
@@ -54,6 +55,8 @@ static void progress_cb(int pct, void *ud)
     for (int i = 0; i < 25; i++)
         putchar(i < w ? '#' : ' ');
     printf("] %3d%%", pct);
+    if (pct == 100)
+        printf("\n");
     fflush(stdout);
     pthread_mutex_unlock(&log_mutex);
 }
@@ -181,8 +184,18 @@ static bool is_dir(const char *path)
 /* 单条命令执行，返回 true 表示退出 */
 static bool exec_command(char **args, int argc);
 
+static void sigint_handler(int sig)
+{
+    (void)sig;
+    g_exit = 1;
+    if (g_util)
+        sprd_flash_cancel(g_util);
+    fprintf(stderr, "\n收到中断，正在取消操作...\n");
+}
+
 int main(int argc, char **argv)
 {
+    signal(SIGINT, sigint_handler);
     int wait_time = 30;          /* 秒 */
     int timeout = 5000;
     bool is_reconnected = false;
@@ -255,8 +268,9 @@ int main(int argc, char **argv)
     sprd_flash_set_per_block_size(g_util, 0xFE00);
 
     if (do_kick) {
-        int rc = sprd_flash_change_diag_mode(g_util,
-                    kickto >= 0 ? SPRD_DIAG_CUSTOM_ONE_TIME : SPRD_DIAG_COMMON,
+        /* 与 C# CLI 一致：--kick/--kickto 都走 CommonMode（firstPacket[8]=0x82），
+         * kickto 仅影响 modeTo（决定是否发 autodloader 包） */
+        int rc = sprd_flash_change_diag_mode(g_util, SPRD_DIAG_COMMON,
                     kickto >= 0 ? (sprd_diag_mode_t)kickto : kick_mode,
                     wait_time * 1000);
         if (rc != SPRD_OK) {
@@ -372,12 +386,12 @@ static bool exec_command(char **args, int argc)
                 return false;
             }
         }
-        if (g_exec_addr_path && g_stage == SPRD_STAGE_BROM) {
+        bool able_exec_addr = (g_exec_addr_path != NULL && g_exec_addr_send != 0);
+        if (able_exec_addr && g_stage == SPRD_STAGE_BROM) {
             sprd_flash_send_file(g_util, g_exec_addr_path, g_exec_addr_send, 528, false);
         }
         sprd_da_info_t da;
-        int rc = sprd_flash_execute_and_connect(g_util, g_stage,
-                                                g_exec_addr_path != NULL, &da);
+        int rc = sprd_flash_execute_and_connect(g_util, g_stage, able_exec_addr, &da);
         if (rc != SPRD_OK) {
             printf("执行失败: %s\n", sprd_strerror(rc));
             return false;
@@ -421,8 +435,19 @@ static bool exec_command(char **args, int argc)
                 else
                     snprintf(path, sizeof(path), "%s.img", g_parts[i].name);
                 printf("备份 %s -> %s\n", g_parts[i].name, path);
-                int rc = sprd_flash_read_partition_to_file(g_util, g_parts[i].name,
-                                                           path, g_parts[i].size, 0);
+                uint8_t *pdata = NULL;
+                size_t plen = 0;
+                int rc = sprd_flash_read_partition_pipeline(g_util, g_parts[i].name,
+                                                            g_parts[i].size, 0,
+                                                            &pdata, &plen);
+                if (rc == SPRD_OK) {
+                    FILE *fp = fopen(path, "wb");
+                    if (fp) {
+                        fwrite(pdata, 1, plen, fp);
+                        fclose(fp);
+                    }
+                    free(pdata);
+                }
                 if (rc != SPRD_OK)
                     printf("读取 %s 失败: %s\n", g_parts[i].name, sprd_strerror(rc));
             }
@@ -440,7 +465,18 @@ static bool exec_command(char **args, int argc)
         uint64_t size = (argc >= 4) ? sprd_string_to_size(args[3])
                                     : sprd_flash_get_partition_size(g_util, args[1]);
         uint64_t offset = (argc >= 5) ? sprd_string_to_size(args[4]) : 0;
-        int rc = sprd_flash_read_partition_to_file(g_util, args[1], path, size, offset);
+        uint8_t *pdata = NULL;
+        size_t plen = 0;
+        int rc = sprd_flash_read_partition_pipeline(g_util, args[1], size, offset,
+                                                    &pdata, &plen);
+        if (rc == SPRD_OK) {
+            FILE *fp = fopen(path, "wb");
+            if (fp) {
+                fwrite(pdata, 1, plen, fp);
+                fclose(fp);
+            }
+            free(pdata);
+        }
         if (rc != SPRD_OK)
             printf("读取 %s 失败: %s\n", args[1], sprd_strerror(rc));
         return false;
@@ -472,11 +508,11 @@ static bool exec_command(char **args, int argc)
         int rc;
         bool force = (argc >= 4 && strcasecmp(args[3], "force") == 0);
         if (force && g_method != SPRD_GET_PART_TRAVERSE_COMMON && g_parts) {
-            rc = sprd_flash_write_partition_without_verify(g_util, args[1],
-                                                           g_parts, g_part_count,
-                                                           data, (size_t)flen, 0);
+            rc = sprd_flash_write_partition_without_verify_pipeline(g_util, args[1],
+                                                                    g_parts, g_part_count,
+                                                                    data, (size_t)flen);
         } else {
-            rc = sprd_flash_write_partition(g_util, args[1], data, (size_t)flen);
+            rc = sprd_flash_write_partition_pipeline(g_util, args[1], data, (size_t)flen);
         }
         free(data);
         if (rc != SPRD_OK)
@@ -578,7 +614,10 @@ static bool exec_command(char **args, int argc)
         if (g_stage < SPRD_STAGE_FDL2 || !g_parts)
             return false;
         for (int i = 0; i < g_part_count; i++) {
-            uint64_t mb = g_parts[i].size >> g_parts[i].indices_to_mb;
+            /* 与 C# Partition.ToString() 一致：Math.Round(size / 2^indices) */
+            int shift = g_parts[i].indices_to_mb;
+            uint64_t half = shift > 0 ? (1ULL << (shift - 1)) : 0;
+            uint64_t mb = (g_parts[i].size + half) >> shift;
             printf("name : %s , size : %llu\n", g_parts[i].name,
                    (unsigned long long)mb);
         }

@@ -34,6 +34,7 @@ enum {
     SPRD_ERR_PARTITION_NOT_FOUND = -10,
     SPRD_ERR_FILE = -11,
     SPRD_ERR_OUT_OF_MEMORY = -12,
+    SPRD_ERR_CANCELLED = -13,
 };
 const char *sprd_strerror(int err);
 
@@ -238,10 +239,19 @@ bool sprd_client_get_use_crc(const sprd_client_t *c);
 int sprd_client_send_and_receive(sprd_client_t *c, uint16_t type,
                                  const uint8_t *data, size_t len,
                                  sprd_packet_t *out);
+/* 只发送（不等待响应）——流水线预发用 */
+int sprd_client_send_packet_only(sprd_client_t *c, uint16_t type,
+                                 const uint8_t *data, size_t len);
+/* 只接收一包（含重试/校验切换/LOG 跳过）——流水线收响应用 */
+int sprd_client_receive_packet_only(sprd_client_t *c, sprd_packet_t *out);
 /* 发送原始字节并接收原始字节（ChangeDiagnosticMode 用） */
 int sprd_client_send_bytes_and_receive_bytes(sprd_client_t *c,
                                              const uint8_t *data, size_t len,
                                              uint8_t **out, size_t *out_len);
+/* 发送原始字节并以标准包接收（含重试/校验切换/LOG 跳过） */
+int sprd_client_send_bytes_and_receive_packet(sprd_client_t *c,
+                                              const uint8_t *data, size_t len,
+                                              sprd_packet_t *out);
 void sprd_packet_free(sprd_packet_t *p);
 
 /* ================= Flash 工具 ================= */
@@ -306,6 +316,17 @@ int sprd_flash_write_partition_without_verify(sprd_flash_t *f, const char *part_
 int sprd_flash_read_partition(sprd_flash_t *f, const char *part_name,
                               uint64_t size, uint64_t offset,
                               uint8_t **out, size_t *out_len);
+/* 流水线极速版（对应 C# WritePartitionAsync / ReadPartitionCustomizeAsync） */
+int sprd_flash_write_partition_pipeline(sprd_flash_t *f, const char *part_name,
+                                        const uint8_t *data, size_t len);
+int sprd_flash_read_partition_pipeline(sprd_flash_t *f, const char *part_name,
+                                       uint64_t size, uint64_t offset,
+                                       uint8_t **out, size_t *out_len);
+int sprd_flash_write_partition_without_verify_pipeline(sprd_flash_t *f, const char *part_name,
+                                                       sprd_partition_t *parts, int count,
+                                                       const uint8_t *data, size_t len);
+/* 请求取消当前流水线操作（从回调/信号处理器中调用） */
+void sprd_flash_cancel(sprd_flash_t *f);
 int sprd_flash_read_partition_to_file(sprd_flash_t *f, const char *part_name,
                                       const char *path, uint64_t size, uint64_t offset);
 
@@ -332,6 +353,10 @@ int sprd_flash_change_diag_mode(sprd_flash_t *f,
 /* 从 user_partition 原始数据解析 GPT（语义同原库 MemoryStream 版：size 为字节数, indices=20） */
 int sprd_efi_get_partitions(const uint8_t *data, size_t len,
                             sprd_partition_t **parts_out, int *count_out);
+/* 从文件解析 GPT（对应 EfiTableUtils.GetPartitions(filePath)） */
+int sprd_efi_get_partitions_from_file(const char *path,
+                                      sprd_partition_t **parts_out, int *count_out,
+                                      bool *is_emmc_out);
 
 /* 发送并检查响应（VERIFY_ERROR 时自动切换 CRC 重试） */
 bool sprd_flash_send_and_check(sprd_flash_t *f, uint16_t send_type, uint16_t expected_type);

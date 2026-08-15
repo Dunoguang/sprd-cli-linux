@@ -21,7 +21,8 @@ struct sprd_client {
     size_t   last_packet_len;
 
     uint8_t  rx_buf[SPRD_MAX_PACKET]; /* 残留接收缓冲 */
-    size_t   rx_len;
+    size_t   rx_len;   /* 有效字节数 */
+    size_t   rx_pos;   /* 消费位置 */
 };
 
 const char *sprd_strerror(int err)
@@ -86,7 +87,9 @@ void sprd_packet_free(sprd_packet_t *p)
 /* 读 1 字节；rx 缓冲耗尽时 bulk 读补充；超时重发 last_packet（最多 5 次） */
 static int client_read_byte(sprd_client_t *c, uint8_t *b, int *retry_count)
 {
-    while (c->rx_len == 0) {
+    while (c->rx_pos >= c->rx_len) {
+        c->rx_pos = 0;
+        c->rx_len = 0;
         uint8_t chunk[MAX_READ_LENGTH];
         int n = sprd_transport_read(c->transport, chunk, sizeof(chunk));
         if (n < 0)
@@ -104,9 +107,7 @@ static int client_read_byte(sprd_client_t *c, uint8_t *b, int *retry_count)
         memcpy(c->rx_buf, chunk, (size_t)n);
         c->rx_len = (size_t)n;
     }
-    *b = c->rx_buf[0];
-    memmove(c->rx_buf, c->rx_buf + 1, c->rx_len - 1);
-    c->rx_len--;
+    *b = c->rx_buf[c->rx_pos++];
     return SPRD_OK;
 }
 
@@ -278,6 +279,45 @@ static int client_receive_packet(sprd_client_t *c, sprd_packet_t *out)
     }
 }
 
+/* 只发送（不等待响应）——流水线预发用 */
+int sprd_client_send_packet_only(sprd_client_t *c, uint16_t type,
+                                 const uint8_t *data, size_t len)
+{
+    if (!c)
+        return SPRD_ERR_INVALID_ARG;
+    if (len > SPRD_MAX_PACKET)
+        return SPRD_ERR_INVALID_ARG;
+    uint8_t encoded[SPRD_MAX_PACKET];
+    size_t elen;
+    int rc = sprd_hdlc_encode(type, data, len, c->transcode, c->use_crc,
+                              encoded, sizeof(encoded), &elen);
+    if (rc != SPRD_OK)
+        return rc;
+    free(c->last_packet);
+    c->last_packet = malloc(elen ? elen : 1);
+    if (!c->last_packet)
+        return SPRD_ERR_OUT_OF_MEMORY;
+    memcpy(c->last_packet, encoded, elen);
+    c->last_packet_len = elen;
+    int w = sprd_transport_write(c->transport, encoded, elen);
+    if (w < 0)
+        return w;
+    if (c->verbose && c->log_cb) {
+        char msg[64];
+        snprintf(msg, sizeof(msg), "发送: 0x%04X", type);
+        c->log_cb(msg, c->log_ud);
+    }
+    return SPRD_OK;
+}
+
+/* 只接收一包（带重试/校验切换/LOG 跳过）——流水线收响应用 */
+int sprd_client_receive_packet_only(sprd_client_t *c, sprd_packet_t *out)
+{
+    if (!c || !out)
+        return SPRD_ERR_INVALID_ARG;
+    return client_receive_packet(c, out);
+}
+
 int sprd_client_send_and_receive(sprd_client_t *c, uint16_t type,
                                  const uint8_t *data, size_t len,
                                  sprd_packet_t *out)
@@ -309,6 +349,26 @@ int sprd_client_send_and_receive(sprd_client_t *c, uint16_t type,
         snprintf(msg, sizeof(msg), "发送: 0x%04X", type);
         c->log_cb(msg, c->log_ud);
     }
+    return client_receive_packet(c, out);
+}
+
+int sprd_client_send_bytes_and_receive_packet(sprd_client_t *c,
+                                               const uint8_t *data, size_t len,
+                                               sprd_packet_t *out)
+{
+    if (!c || !out)
+        return SPRD_ERR_INVALID_ARG;
+    if (len > SPRD_MAX_PACKET)
+        return SPRD_ERR_INVALID_ARG;
+    free(c->last_packet);
+    c->last_packet = malloc(len ? len : 1);
+    if (!c->last_packet)
+        return SPRD_ERR_OUT_OF_MEMORY;
+    memcpy(c->last_packet, data, len);
+    c->last_packet_len = len;
+    int w = sprd_transport_write(c->transport, data, len);
+    if (w < 0)
+        return w;
     return client_receive_packet(c, out);
 }
 
