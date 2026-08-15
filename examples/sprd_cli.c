@@ -92,6 +92,7 @@ static const char *command_help =
     "--wait [秒数]：设置等待设备连接的时间(默认30秒)\n"
     "--r：以重连模式连接设备\n"
     "--vid [0xXXXX] / --pid [0xXXXX] / --iface [描述子串] / --serial [序列号]：选择设备\n"
+    "（可用环境变量 SPRD_VID/SPRD_PID/SPRD_IFACE/SPRD_SERIAL/SPRD_TIMEOUT/SPRD_WAIT 代替）\n"
     "\n运行时指令：\n"
     "发送并执行fdl：fdl [文件路径] [发送地址（0x格式）]......（支持发送多个文件）\n"
     "利用CVE漏洞跳过验证(仅限brom阶段)：exec_addr [文件路径] [发送地址（0x格式）]\n"
@@ -248,6 +249,22 @@ int main(int argc, char **argv)
             cmds[cmd_count++] = argv[i];
         }
     }
+
+    /* 环境变量默认值（命令行参数优先）：
+     * SPRD_VID / SPRD_PID / SPRD_IFACE / SPRD_SERIAL / SPRD_TIMEOUT / SPRD_WAIT */
+    const char *env;
+    if ((env = getenv("SPRD_VID")) && env[0])
+        cfg.vid = (uint16_t)sprd_string_to_size(env);
+    if ((env = getenv("SPRD_PID")) && env[0])
+        cfg.pid = (uint16_t)sprd_string_to_size(env);
+    if ((env = getenv("SPRD_IFACE")) && env[0])
+        cfg.iface_desc = env;
+    if ((env = getenv("SPRD_SERIAL")) && env[0])
+        cfg.serial = env;
+    if ((env = getenv("SPRD_TIMEOUT")) && env[0])
+        timeout = atoi(env);
+    if ((env = getenv("SPRD_WAIT")) && env[0])
+        wait_time = atoi(env);
 
     printf("等待设备连接 (dl_diag)...\n");
     sprd_transport_t *transport = NULL;
